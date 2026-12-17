@@ -93,3 +93,4 @@ summary { min-height: 2.75rem; display: list-item; padding-top: 0.6rem; font-wei
 .tabs button { flex: 1; max-width: 11rem; min-height: 3.5rem; background: none; border: 0; border-top: 3px solid transparent; font-weight: 600; color: var(--soft); }
 .tabs [aria-current] { color: var(--navy); border-top-color: var(--navy); }
 @media (prefers-reduced-motion: no-preference) { .sheet[open] { animation: up 0.18s ease-out; } @keyframes up { from { translate: 0 2rem; opacity: 0; } } }
+.match { color: var(--credit); font-weight: 650; }

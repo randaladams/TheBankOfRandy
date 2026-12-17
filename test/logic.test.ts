@@ -91,7 +91,15 @@ describe('import', () => {
   it('signed amounts', () => {
     expect(plan('Date,Amount\n1/1/2025,50\n1/2/2025,-20', emptyData(), { fixedChild: 'Sam', defaultKind: 'loan', plusOnLoan: 'lend' }).rows.map((r) => r.type)).toEqual(['lend', 'payment']);
   });
-  it('sources', () => expect(['Cash App', 'CashApp', 'cash', 'Cheque', 'venmo', 'gift card', ''].map(readSource)).toEqual(['cashapp', 'cashapp', 'cash', 'check', 'venmo', 'other', 'unknown']));
+  it('reads a sheet with no headings, an undated starting balance and a mixed last column', () => {
+    const p = plan('$500.00,Balance Forward,,Bank + Cash,,\n$50.00,1/10/2025,,Cash App,,\n-$20,01/20/2025,,Books,,\n$50,2/1/2025,,cash app ,$580.00,Total', emptyData(), { fixedChild: 'Sam' });
+    expect(p.problems).toEqual([]);
+    expect(p.rows.map((r) => [r.type, r.amount, r.date, r.source, r.note])).toEqual([
+      ['opening', 50000, '2025-01-09', 'unknown', 'Bank + Cash'], ['deposit', 5000, '2025-01-10', 'cashapp', ''],
+      ['withdrawal', 2000, '2025-01-20', 'unknown', 'Books'], ['deposit', 5000, '2025-02-01', 'cashapp', '']]);
+    expect([p.totals[0].after, p.sheetTotal]).toEqual([58000, 58000]);
+  });
+  it('sources', () => expect(['Cash App', 'CashApp', 'cash', 'Cheque', 'venmo', 'gift card', 'Bank + cash', ''].map(readSource)).toEqual(['cashapp', 'cashapp', 'cash', 'check', 'venmo', 'unknown', 'unknown', 'unknown']));
 });
 describe('messages', () => {
   it('phone numbers', () => { expect(whatsappNumber('(555) 010-1234')).toBe('15550101234'); expect(whatsappNumber('+44 20 7946 0958')).toBe('442079460958'); expect(whatsappNumber('123')).toBe(''); });

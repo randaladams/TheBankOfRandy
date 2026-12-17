@@ -1,10 +1,10 @@
 import Papa from 'papaparse';
-import { parseDate } from './dates';
+import { addDays, parseDate } from './dates';
 import { parseMoney } from './money';
 import { signed } from './ledger';
-import { newId, type AccountKind, type BankData, type Child, type Entry, type EntryType, type SourceId } from './types';
+import { newId, sourceLabel, type AccountKind, type BankData, type Child, type Entry, type EntryType, type SourceId } from './types';
 
-export interface Table { headers: string[]; rows: { line: number; cells: string[] }[] }
+export interface Table { named: boolean; headers: string[]; rows: { line: number; cells: string[] }[] }
 
 export interface Mapping {
   date: number; child: number; amount: number; moneyIn: number; moneyOut: number;
@@ -32,14 +32,14 @@ export function parseTable(text: string): Table {
   const all = parsed.data
     .map((cells, i) => ({ line: i + 1, cells: cells.map((c) => c.trim()) }))
     .filter((r) => r.cells.some(Boolean));
-  if (!all.length) return { headers: [], rows: [] };
+  if (!all.length) return { named: false, headers: [], rows: [] };
   const score = (cells: string[]) =>
     cells.filter((c) => c && parseMoney(c) === null && !parseDate(c) && Object.values(HEADER_WORDS).some((w) => w.test(c))).length;
   let head = -1, best = 1;
   all.slice(0, 15).forEach((r, i) => { const n = score(r.cells); if (n > best) { best = n; head = i; } });
   const width = Math.max(...all.map((r) => r.cells.length));
   const headers = Array.from({ length: width }, (_, i) => (head >= 0 && all[head].cells[i]) || `Column ${letter(i)}`);
-  return { headers, rows: all.slice(head + 1) };
+  return { named: head >= 0, headers, rows: all.slice(head + 1) };
 }
 const letter = (i: number): string => (i > 25 ? letter(Math.floor(i / 26) - 1) : '') + String.fromCharCode(65 + (i % 26));
 
@@ -54,7 +54,20 @@ export function guessMapping(t: Table): Mapping {
     if (i >= 0) { m[f] = i; used.add(i); }
   }
   if (m.date < 0) m.date = t.headers.findIndex((_, i) => !used.has(i) && t.rows.slice(0, 10).some((r) => parseDate(r.cells[i] ?? '')));
+  if (m.date >= 0) used.add(m.date);
   if (m.amount >= 0) { m.moneyIn = -1; m.moneyOut = -1; }
+  const fill = (i: number, test: (c: string) => boolean) => t.rows.filter((r) => r.cells[i] && test(r.cells[i])).length;
+  const best = (test: (c: string) => boolean) => {
+    let at = -1, most = 0;
+    t.headers.forEach((h, i) => { const n = used.has(i) || /balance|total/i.test(h) ? 0 : fill(i, test); if (n > most) { most = n; at = i; } });
+    return most >= t.rows.length / 2 ? at : -1;
+  };
+  if (m.amount < 0 && m.moneyIn < 0 && m.moneyOut < 0) { m.amount = best((c) => parseMoney(c) !== null); if (m.amount >= 0) used.add(m.amount); }
+  if (!t.named) {
+    // One unnamed text column often holds both "Cash app" and reasons like "Books".
+    const text = best((c) => parseMoney(c) === null && !parseDate(c));
+    if (text >= 0) { if (t.rows.some((r) => readSource(r.cells[text] ?? '') !== 'unknown')) m.source = text; else m.note = text; }
+  }
   return m;
 }
 
@@ -76,17 +89,16 @@ function readType(text: string, kind: AccountKind): EntryType | null {
   if (/deposit|saved|saving|credit|added/i.test(text)) return 'deposit';
   return null;
 }
+const SOURCE_WORDS: [SourceId, RegExp][] = [
+  ['cashapp', /cash ?app/i], ['venmo', /venmo/i], ['zelle', /zelle/i], ['paypal', /paypal/i],
+  ['check', /\b(check|cheque|ck)\b/i], ['bank', /\bbank\b|\bach\b|direct dep/i], ['cash', /\bcash\b(?! ?app)/i],
+];
+/** Only answers when the text names exactly one source, so "Bank + cash" stays unrecorded. */
 export function readSource(text: string): SourceId {
-  if (!text.trim()) return 'unknown';
-  if (/cash ?app/i.test(text)) return 'cashapp';
-  if (/venmo/i.test(text)) return 'venmo';
-  if (/zelle/i.test(text)) return 'zelle';
-  if (/paypal/i.test(text)) return 'paypal';
-  if (/che(ck|que)|^ck/i.test(text)) return 'check';
-  if (/bank|transfer|\bach\b|direct dep/i.test(text)) return 'bank';
-  if (/cash/i.test(text)) return 'cash';
-  return 'other';
+  const hits = SOURCE_WORDS.filter(([, w]) => w.test(text));
+  return hits.length === 1 ? hits[0][0] : 'unknown';
 }
+const OPENING = /\b(opening|starting|beginning) balance\b|\bbalance (brought |carried )?forward\b|\b(brought|carried) forward\b/i;
 
 export interface PlannedRow {
   line: number; child: string; kind: AccountKind; type: EntryType; amount: number; date: string;
@@ -95,6 +107,8 @@ export interface PlannedRow {
 export interface Problem { line: number; reason: string; text: string }
 export interface ImportPlan {
   rows: PlannedRow[]; problems: Problem[];
+  assumedStart: string | null; // date given to a starting balance that had none
+  sheetTotal: number | null; // a "Total" the sheet itself shows, to check against
   totals: { child: string; kind: AccountKind; count: number; before: number; after: number }[];
 }
 
@@ -107,19 +121,28 @@ export function planImport(t: Table, m: Mapping, d: BankData): ImportPlan {
   const rows: PlannedRow[] = [], problems: Problem[] = [];
   const cell = (r: { cells: string[] }, i: number) => (i >= 0 ? (r.cells[i] ?? '') : '');
 
+  const dates = t.rows.map((r) => parseDate(cell(r, m.date))).filter((x): x is string => !!x).sort();
+  let assumedStart: string | null = null, sheetTotal: number | null = null;
+
   for (const r of t.rows) {
+    const label = r.cells.findIndex((c) => /^(grand )?total:?$/i.test(c));
+    if (label >= 0) sheetTotal = parseMoney(r.cells[label - 1] ?? '') ?? parseMoney(r.cells[label + 1] ?? '') ?? sheetTotal;
     const bad = (reason: string) => problems.push({ line: r.line, reason, text: r.cells.filter(Boolean).join(' | ') });
     const dateText = cell(r, m.date);
-    const date = parseDate(dateText);
+    const opening = r.cells.some((c) => OPENING.test(c));
+    let date = parseDate(dateText);
+    if (!date && opening && dates.length) date = assumedStart = addDays(dates[0], -1);
     if (!date) { bad(dateText ? `Can't read the date "${dateText}"` : 'No date'); continue; }
     const child = (m.child >= 0 ? cell(r, m.child) : m.fixedChild).trim();
     if (!child) { bad('No child name'); continue; }
     const typeText = cell(r, m.type), accountText = cell(r, m.account);
     const kind = readKind(accountText) ?? readKind(typeText) ?? m.defaultKind;
-    const stated = readType(typeText, kind) ?? readType(accountText.replace(/^(savings?|loans?)$/i, ''), kind);
+    const stated = opening ? 'opening' : readType(typeText, kind) ?? readType(accountText.replace(/^(savings?|loans?)$/i, ''), kind);
     const sourceText = cell(r, m.source);
     const source = readSource(sourceText);
-    const note = [cell(r, m.note), source === 'other' ? sourceText : ''].filter(Boolean).join(', ');
+    // Keep anything the source column says beyond the plain name, like "check 12".
+    const extra = sourceLabel(source).toLowerCase().replace(/ /g, '') === sourceText.toLowerCase().replace(/ /g, '') ? '' : sourceText;
+    const note = [cell(r, m.note), extra].filter(Boolean).join(', ');
     const add = (type: EntryType, amount: number) =>
       rows.push({ line: r.line, child, kind, type, amount, date, source, note, duplicate: false });
 
@@ -182,7 +205,7 @@ export function planImport(t: Table, m: Mapping, d: BankData): ImportPlan {
     }
     if (!r.duplicate) { x.count++; x.after += signed(r); }
   }
-  return { rows, problems, totals: [...totals.values()] };
+  return { rows, problems, assumedStart, sheetTotal, totals: [...totals.values()] };
 }
 
 /** Adds the new rows, creating children and accounts as needed. Returns the batch id so it can be undone. */
