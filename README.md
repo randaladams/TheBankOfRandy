@@ -20,6 +20,9 @@ All data stays on the phone. `.gitignore` blocks the usual file types, but check
 
 Each push to `main` builds an APK under **Actions > Build Android app > bank-of-randy**.
 
+The latest test build is always at
+https://github.com/randaladams/TheBankOfRandy/releases/download/test-build/Bank-of-Randy-test.apk
+
 Until a signing key is set up, that build is **Bank (test)**. Use it only to try things out: each test
 build has a new signature, so the next one can't update it and its data is lost when you uninstall.
 

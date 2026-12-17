@@ -4,7 +4,7 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write # to publish the test APK
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -38,3 +38,12 @@ jobs:
           name: bank-of-randy
           path: android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
+      - name: Publish test app at a fixed link
+        if: env.KEYSTORE_BASE64 == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk Bank-of-Randy-test.apk
+          gh release view test-build >/dev/null 2>&1 || gh release create test-build --prerelease --target "$GITHUB_SHA" \
+            --title "Bank (test)" --notes "Latest test build. For trying things out only. Uninstall the old one before installing a new one."
+          gh release upload test-build Bank-of-Randy-test.apk --clobber
