@@ -1,22 +1,23 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { readData } from '../lib/backup';
-import { owedItems, standing, type Standing } from '../lib/bills';
-import { FREQ_LABEL, showDate, today } from '../lib/dates';
+import { openDates, owedItems, standing, type Standing } from '../lib/bills';
+import { FREQ_LABEL, showDate, showDay, today } from '../lib/dates';
 import { accountsOf, balance, childTotals, entriesOf, holdings, loanProgress, signed, withRunning } from '../lib/ledger';
 import { money } from '../lib/money';
+import { nextPayday, paysOf } from '../lib/pay';
 import { allowNotices, isNative, onBackAndResume, shareFile } from '../lib/native';
 import { evaluate, type DueStatus } from '../lib/schedule';
 import { change, nudge, replaceAll, saveError, status, useBank } from '../lib/store';
 import { emptyData, entryTitle, sourceLabel, type Account, type BankData, type Bill, type Child, type Entry, type Transfer } from '../lib/types';
-import { AccountForm, BillForm, ChildForm, EntryForm, MessageForm, TransferForm } from './forms';
+import { AccountForm, BillForm, ChildForm, EntryForm, MessageForm, SkipForm, TransferForm } from './forms';
 import { ImportScreen } from './import';
 import { DangerButton, Field } from './kit';
 
 type Route = { at: 'kids' | 'bank' | 'more' | 'import' } | { at: 'child' | 'account'; id: string };
 type Open =
   | { form: 'entry'; childId: string; accountId?: string; entry?: Entry }
-  | { form: 'child'; child?: Child } | { form: 'account'; childId: string; account?: Account } | { form: 'bill'; account: Account; bill?: Bill }
+  | { form: 'child'; child?: Child } | { form: 'account'; childId: string; account?: Account } | { form: 'bill'; account: Account; bill?: Bill } | { form: 'skip'; account: Account; date?: string }
   | { form: 'transfer'; transfer?: Transfer } | { form: 'message'; child: Child; first?: 'reminder' } | null;
 
 export function BankApp({ banner }: { banner?: ComponentChildren }) {
@@ -58,6 +59,7 @@ export function BankApp({ banner }: { banner?: ComponentChildren }) {
       {open?.form === 'child' && <ChildForm child={open.child} onClose={close} onDeleted={() => tab('kids')} />}
       {open?.form === 'account' && <AccountForm {...open} onClose={close} onDeleted={back} />}
       {open?.form === 'bill' && <BillForm {...open} onClose={close} />}
+      {open?.form === 'skip' && <SkipForm {...open} onClose={close} />}
       {open?.form === 'transfer' && <TransferForm {...open} onClose={close} />}
       {open?.form === 'message' && <MessageForm {...open} onClose={close} />}
     </>
@@ -75,7 +77,7 @@ function Rosette() {
 }
 
 function behindOf(d: BankData, childId: string) {
-  return accountsOf(d, childId).reduce((n, a) => n + (standing(a, d.entries, today())?.behind ?? 0), 0);
+  return accountsOf(d, childId).reduce((n, a) => n + (standing(a, d.entries, today(), paysOf(d, a))?.behind ?? 0), 0);
 }
 
 function Kids({ d, go, open }: { d: BankData; go: (r: Route) => void; open: (o: Open) => void }) {
@@ -120,22 +122,26 @@ function ScheduleLine({ st }: { st: Standing | null }) {
 
 function ChildScreen({ d, child, go, back, open }: { d: BankData; child: Child; go: (r: Route) => void; back: () => void; open: (o: Open) => void }) {
   const accts = accountsOf(d, child.id);
+  const payday = nextPayday(child.pays, today());
+  const dueThen = payday ? accts.flatMap((a) => openDates(a, d.entries, today(), child.pays)).filter((x) => x.date === payday).reduce((n, x) => n + x.amount, 0) : 0;
   return (
     <><header class={`cover cover-${child.color}`}><Rosette />
         <div class="cover-bar"><button class="plain" onClick={back}>Back</button><button class="plain" onClick={() => open({ form: 'child', child })}>Edit</button></div>
-        <h1>{child.name}</h1></header>
+        <h1>{child.name}</h1>
+        {payday && <p class="cover-note">Next payday {showDay(payday)}{dueThen > 0 && <>: <strong>{money(dueThen)}</strong> due</>}</p>}</header>
       <div class="row actions">
         {accts.length > 0 && <button class="btn primary" onClick={() => open({ form: 'entry', childId: child.id })}>Add entry</button>}
         {accts.length > 0 && <button class="btn" onClick={() => open({ form: 'message', child, first: behindOf(d, child.id) > 0 ? 'reminder' : undefined })}>WhatsApp</button>}
       </div>
       {accts.map((a) => {
-        const st = standing(a, d.entries, today()), p = a.kind === 'loan' ? loanProgress(d, a) : null, recent = entriesOf(d, a.id).reverse().slice(0, 3);
+        const st = standing(a, d.entries, today(), paysOf(d, a)), p = a.kind === 'loan' ? loanProgress(d, a) : null, recent = entriesOf(d, a.id).reverse().slice(0, 3);
         return (
           <section class="panel" key={a.id}>
             <button class="acct" onClick={() => go({ at: 'account', id: a.id })}>
               <span>{a.name}<small>{a.kind === 'savings' ? 'You hold' : 'Owes you'}</small></span><strong class="figure">{money(balance(d, a.id))}</strong></button>
             {p && p.lent > 0 && <><progress max={p.lent} value={Math.min(p.paid, p.lent)} aria-label="Loan paid" /><p class="hint">{money(p.paid)} paid of {money(p.lent)}</p></>}
             <ScheduleLine st={st} />
+            {!!a.skips?.length && <p class="hint">{a.skips.length} skipped {a.skips.length === 1 ? 'payment' : 'payments'}</p>}
             <ul class="lines">{recent.map((e) => <EntryLine key={e.id} e={e} owes={a.kind !== 'savings'} onOpen={() => open({ form: 'entry', childId: child.id, entry: e })} />)}</ul>
             <button class="plain" onClick={() => go({ at: 'account', id: a.id })}>{recent.length ? `See all ${a.name.toLowerCase()} history` : 'Open account'}</button>
           </section>);
@@ -154,51 +160,64 @@ function EntryLine({ e, after, owes, onOpen }: { e: Entry; after?: number; owes:
   );
 }
 
-const DUE_LABEL: Record<DueStatus, string> = { onTime: 'On time', paidLate: 'Paid late', partial: 'Partly paid', missed: 'Late', due: 'Due now', upcoming: 'Coming up', skipped: 'Excused' };
+const DUE_LABEL: Record<DueStatus, string> = { onTime: 'On time', paidLate: 'Paid late', partial: 'Partly paid', missed: 'Late', due: 'Due now', upcoming: 'Coming up', skipped: 'Skipped' };
 
 function AccountScreen({ d, account: a, back, open }: { d: BankData; account: Account; back: () => void; open: (o: Open) => void }) {
   const child = d.children.find((c) => c.id === a.childId)!;
-  const st = evaluate(a, d.entries, today());
+  const st = evaluate(a, d.entries, today(), paysOf(d, a));
   const rows = withRunning(entriesOf(d, a.id)).reverse();
   const [all, setAll] = useState(false);
   const dues = st ? [...st.dues].reverse() : [];
-  const excuse = (date: string) => change((x) => {
-    const s = x.accounts.find((y) => y.id === a.id)!.schedule!;
-    s.skipped = s.skipped.includes(date) ? s.skipped.filter((y) => y !== date) : [...s.skipped, date];
-  });
+  const canSkip = openDates(a, d.entries, today(), paysOf(d, a)).length > 0;
   return (
     <><header class={`cover cover-${child.color}`}><Rosette />
         <div class="cover-bar"><button class="plain" onClick={back}>Back</button><button class="plain" onClick={() => open({ form: 'account', childId: child.id, account: a })}>Edit</button></div>
         <h1>{child.name}'s {a.name.toLowerCase()}</h1><p class="cover-figure">{money(balance(d, a.id))}</p></header>
-      <div class="row actions"><button class="btn primary" onClick={() => open({ form: 'entry', childId: child.id, accountId: a.id })}>Add entry</button></div>
+      <div class="row actions"><button class="btn primary" onClick={() => open({ form: 'entry', childId: child.id, accountId: a.id })}>Add entry</button>
+        {canSkip && <button class="btn" onClick={() => open({ form: 'skip', account: a })}>Skip a payment</button>}</div>
       {a.kind === 'house' ? <Bills d={d} a={a} open={open} /> : <section class="panel"><h2>Regular {a.kind === 'loan' ? 'payments' : 'deposits'}</h2>
         {a.schedule && st ? <>
           <p>{money(a.schedule.amount)}, {FREQ_LABEL[a.schedule.freq].toLowerCase()}. Late after {a.schedule.graceDays} {a.schedule.graceDays === 1 ? 'day' : 'days'}.</p>
-          <ScheduleLine st={standing(a, d.entries, today())} />
+          <ScheduleLine st={standing(a, d.entries, today(), paysOf(d, a))} />
           <ul class="lines">{dues.slice(0, all ? undefined : 4).map((x) => (
-            <li key={x.date}><span>{showDate(x.date)}<small>{money(x.paid)} of {money(x.amount)}</small></span>
+            <li key={x.date}><span>{showDate(x.date)}{x.status !== 'skipped' && <small>{money(x.paid)} of {money(x.amount)}</small>}</span>
               <span class="amt"><b class={`due ${x.status}`}>{DUE_LABEL[x.status]}</b>
-                {(x.status === 'missed' || x.status === 'partial' || x.status === 'skipped') && <button class="plain small" onClick={() => excuse(x.date)}>{x.status === 'skipped' ? 'Undo excuse' : 'Excuse'}</button>}</span></li>))}</ul>
+                {(x.status === 'missed' || x.status === 'partial') && <button class="plain small" onClick={() => open({ form: 'skip', account: a, date: x.date })}>Skip</button>}</span></li>))}</ul>
           {dues.length > 4 && <button class="plain" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${dues.length} due dates`}</button>}
         </> : <><p>Set an amount and due date to track when {child.name} is late.</p><button class="btn" onClick={() => open({ form: 'account', childId: child.id, account: a })}>Set a schedule</button></>}
       </section>}
+      <Skips a={a} />
       <section class="panel"><h2>History</h2>
         {rows.length ? <ul class="lines">{rows.map(({ entry, after }) => <EntryLine key={entry.id} e={entry} owes={a.kind !== 'savings'} after={after} onOpen={() => open({ form: 'entry', childId: child.id, entry })} />)}</ul> : <p>No entries yet.</p>}</section></>
   );
 }
 
+function Skips({ a }: { a: Account }) {
+  const list = [...(a.skips ?? [])].sort((x, y) => (x.date < y.date ? 1 : -1));
+  if (!list.length) return null;
+  const undo = (id: string) => change((d) => { const x = d.accounts.find((y) => y.id === a.id)!; x.skips = x.skips!.filter((s) => s.id !== id); });
+  return (
+    <section class="panel"><h2>Skipped payments</h2>
+      <p>{list.length} skipped, {money(list.reduce((n, s) => n + s.amount, 0))} in all.</p>
+      <ul class="lines">{list.map((s) => (
+        <li key={s.id}><span>{showDate(s.date)}<small>{[s.to && `Moved to ${showDate(s.to)}`, s.note].filter(Boolean).join('. ') || 'No reason given'}</small></span>
+          <span class="amt"><b>{money(s.amount)}</b><button class="plain small" aria-label={`Undo skip for ${showDate(s.date)}`} onClick={() => undo(s.id)}>Undo</button></span></li>))}</ul>
+    </section>
+  );
+}
+
 function Bills({ d, a, open }: { d: BankData; a: Account; open: (o: Open) => void }) {
   const bills = a.bills ?? [], grace = a.graceDays ?? 0;
-  const { items, credit } = owedItems(a, d.entries, today());
+  const { items, credit } = owedItems(a, d.entries, today(), paysOf(d, a));
   const unpaid = items.filter((i) => i.left > 0);
   return (
     <>
       <section class="panel"><h2>Still to pay</h2>
-        <ScheduleLine st={standing(a, d.entries, today())} />
+        <ScheduleLine st={standing(a, d.entries, today(), paysOf(d, a))} />
         {unpaid.length ? <ul class="lines">{unpaid.map((i) => (
-          <li key={i.entry.id}><button class="entry" onClick={() => open({ form: 'entry', childId: a.childId, entry: i.entry })}>
-            <span>{entryTitle(i.entry)}<small>Due {showDate(i.entry.date)}{i.paid > 0 && `, ${money(i.paid)} of ${money(i.entry.amount)} paid`}</small></span>
-            <span class="amt"><b>{money(i.left)}</b><small class={i.late ? 'late' : ''}>{i.late ? 'Late' : 'Due now'}</small></span></button></li>))}</ul>
+          <li key={`${i.entry.id}/${i.part}`}><button class="entry" onClick={() => open({ form: 'entry', childId: a.childId, entry: i.entry })}>
+            <span>{entryTitle(i.entry)}<small>Due {showDay(i.due)}{i.of > 1 && `, part ${i.part} of ${i.of}`}{i.left < i.amount && `, ${money(i.amount - i.left)} paid`}</small></span>
+            <span class="amt"><b>{money(i.left)}</b><small class={i.late ? 'late' : ''}>{i.late ? 'Late' : i.due <= today() ? 'Due now' : 'Coming up'}</small></span></button></li>))}</ul>
           : <p>{credit > 0 ? `Paid ahead by ${money(credit)}.` : 'Everything is paid.'}</p>}
       </section>
       <section class="panel"><h2>Every month</h2>
@@ -207,6 +226,7 @@ function Bills({ d, a, open }: { d: BankData; a: Account; open: (o: Open) => voi
             <span>{b.name}<small>Next due {showDate(b.next)}</small></span><span class="amt"><b>{money(b.amount)}</b></span></button></li>))}
           <li class="total"><span>Total each month</span><strong>{money(bills.reduce((n, b) => n + b.amount, 0))}</strong></li></ul>
           : <p>Add rent, phones, food or anything else they share. Each one is added to what they owe on its due date.</p>}
+        {a.split && <p class="hint">{a.split === 1 ? 'Due in full on their next payday.' : `Split over the next ${a.split} paydays.`}</p>}
         <p class="hint">Late after {grace} {grace === 1 ? 'day' : 'days'}. Payments cover the oldest bill first.</p>
         <button class="btn" onClick={() => open({ form: 'bill', account: a })}>Add a monthly expense</button>
       </section></>

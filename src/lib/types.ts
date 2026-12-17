@@ -7,14 +7,23 @@ export type EntryType =
 export type SourceId =
   | 'cash' | 'check' | 'cashapp' | 'venmo' | 'zelle' | 'paypal' | 'bank' | 'other' | 'unknown';
 
-export interface Child { id: string; name: string; phone: string; color: number }
+/** When a child gets paid. `anchor` is any one payday; `days` are days of the month (31 = last day). */
+export interface Pay { from: string; freq: Frequency; anchor?: string; days?: number[] }
+
+export interface Child { id: string; name: string; phone: string; color: number; pays?: Pay[] }
+
+/** A payment Randy let them skip. Kept for the record, never counted as late. */
+export interface Skip {
+  id: string; date: string; // the due date that was skipped
+  amount: number; note: string;
+  to?: string; // house expenses only: when the skipped money is due instead
+}
 
 export interface Schedule {
   amount: number; // cents
-  freq: Frequency;
+  freq: Frequency | 'payday';
   start: string; // first due date, YYYY-MM-DD
   graceDays: number;
-  skipped: string[]; // due dates Randy has excused
 }
 
 /** One monthly house expense, such as the child's share of rent. */
@@ -27,6 +36,8 @@ export interface Bill {
 export interface Account {
   id: string; childId: string; kind: AccountKind; name: string; schedule: Schedule | null;
   bills?: Bill[]; graceDays?: number; // house expenses only
+  split?: 1 | 2 | 4; // house expenses only: pay on paydays, in this many parts
+  skips?: Skip[];
 }
 
 /** Amounts are always positive whole cents; `type` decides the direction. */

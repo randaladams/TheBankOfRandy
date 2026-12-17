@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { readData } from '../src/lib/backup';
-import { addMonths, dueDate, parseDate } from '../src/lib/dates';
+import { addDays, addMonths, dueDate, parseDate } from '../src/lib/dates';
 import { applyImport, guessMapping, parseTable, planImport, readSource } from '../src/lib/importer';
 import { balance, holdings } from '../src/lib/ledger';
 import { balanceMessage, reminderMessage, statementMessage, whatsappLink, whatsappNumber } from '../src/lib/messages';
+import { ALWAYS, changePay, nextPayday, splitAmount } from '../src/lib/pay';
 import { money, parseMoney } from '../src/lib/money';
-import { comingUp, nextMonth, owedItems, planNotices, postBills, standing } from '../src/lib/bills';
+import { moveTo, nextMonth, openDates, owedItems, planNotices, postBills, standing } from '../src/lib/bills';
 import { evaluate } from '../src/lib/schedule';
-import { emptyData, type Account, type BankData, type Entry, type Schedule } from '../src/lib/types';
+import { emptyData, type Account, type BankData, type Entry, type Pay, type Schedule } from '../src/lib/types';
 
-const sched = (over: Partial<Schedule> = {}): Schedule => ({ amount: 2000, freq: 'weekly', start: '2026-11-06', graceDays: 2, skipped: [], ...over });
+const sched = (over: Partial<Schedule> = {}): Schedule => ({ amount: 2000, freq: 'weekly', start: '2026-11-06', graceDays: 2, ...over });
 const acct = (kind: 'savings' | 'loan', schedule: Schedule | null = null): Account => ({ id: 'a', childId: 'c', kind, name: kind === 'loan' ? 'Loan' : 'Savings', schedule });
 let n = 0;
 const e = (type: Entry['type'], amount: number, date: string, over: Partial<Entry> = {}): Entry =>
@@ -53,7 +54,7 @@ describe('late tracking', () => {
     expect(r.behind + r.dueNow).toBe(0); expect(r.next!.date).toBe('2026-11-27');
   });
   it('ignores deposits from before the schedule', () => expect(st([e('deposit', 9000, '2026-10-01')], '2026-11-09').behind).toBe(2000));
-  it('an excused date is not owed', () => expect(st([], '2026-11-09', sched({ skipped: ['2026-11-06'] })).behind).toBe(0));
+  it('a skipped date is not owed', () => expect(evaluate({ ...acct('savings', sched()), skips: [{ id: 's', date: '2026-11-06', amount: 2000, note: '' }] }, [], '2026-11-09')!.behind).toBe(0));
   it('a loan never asks for more than is left, and stops when paid off', () => {
     const a = acct('loan', sched());
     const lend = e('lend', 5000, '2026-11-01');
@@ -65,7 +66,7 @@ describe('late tracking', () => {
   });
   it('plans notices only for money still owed', () => {
     const a = acct('loan', sched());
-    const notes = planNotices([a], [e('lend', 3000, '2026-11-01')], () => 'Emma', '2026-11-05', money);
+    const notes = planNotices([a], [e('lend', 3000, '2026-11-01')], () => ({ id: 'c', name: 'Emma', phone: '', color: 0 }), '2026-11-05', money);
     expect(notes.map((x) => [x.date, x.body.split(' ')[0]])).toEqual([['2026-11-06', '$20.00'], ['2026-11-09', '$20.00'], ['2026-11-13', '$10.00'], ['2026-11-16', '$10.00']]);
   });
 });
@@ -91,16 +92,66 @@ describe('house expenses', () => {
     const d = bank([house(bill('Rent', 30000, '2026-10-01'), bill('Food', 10000, '2026-10-01'))], [e('payment', 35000, '2026-10-02')]);
     postBills(d, '2026-11-01');
     expect(owedItems(d.accounts[0], d.entries, '2026-11-04').items.map((i) => [i.entry.note, i.left, i.late])).toEqual([['Rent', 0, false], ['Food', 5000, true], ['Rent', 30000, false], ['Food', 10000, false]]);
-    expect(standing(d.accounts[0], d.entries, '2026-11-04')).toEqual({ behind: 5000, lateSince: '2026-10-01', next: { date: '2026-11-01', amount: 40000 } });
+    expect(standing(d.accounts[0], d.entries, '2026-11-04')).toEqual({ behind: 5000, lateSince: '2026-10-01', next: { date: '2026-11-01', amount: 40000, late: false } });
     expect(standing(d.accounts[0], d.entries, '2026-11-05')).toMatchObject({ behind: 45000, next: { date: '2026-12-01', amount: 40000 } });
-    expect(reminderMessage(d, d.children[0], '2026-11-04')).toContain('- Food, Oct 1: $50.00');
+    expect(reminderMessage(d, d.children[0], '2026-11-04')).toContain('- Food, due Oct 1: $50.00');
     expect(holdings(d)).toMatchObject({ held: 0, owed: 45000 });
   });
   it('paying ahead reduces what comes next', () => {
     const d = bank([house(bill('Rent', 30000, '2026-12-01'))], [e('payment', 40000, '2026-11-20')]);
-    expect(comingUp(d.accounts[0], d.entries, '2026-11-21', 2)).toEqual([{ date: '2027-01-01', amount: 20000 }, { date: '2027-02-01', amount: 30000 }]);
+    expect(openDates(d.accounts[0], d.entries, '2026-11-21', undefined, 2)).toEqual([{ date: '2027-01-01', amount: 20000, late: false }]);
     expect(balanceMessage(d, d.children[0], '2026-11-21')).toContain('paid ahead by $400.00');
-    expect(planNotices(d.accounts, d.entries, () => 'Emma', '2026-11-21', money)[0]).toMatchObject({ date: '2027-01-01', body: '$200.00 is due.' });
+    expect(planNotices(d.accounts, d.entries, () => d.children[0], '2026-11-21', money)[0]).toMatchObject({ date: '2027-01-01', body: '$200.00 is due.' });
+  });
+});
+describe('paydays', () => {
+  const every2: Pay = { from: ALWAYS, freq: 'biweekly', anchor: '2026-12-04' };
+  const run = (pays: Pay[], from: string, n: number) => { const out: string[] = []; for (let d = from; out.length < n;) { const p = nextPayday(pays, d)!; out.push(p); d = addDays(p, 1); } return out; };
+  it('finds paydays before and after the one entered', () => {
+    expect(run([every2], '2026-11-01', 4)).toEqual(['2026-11-06', '2026-11-20', '2026-12-04', '2026-12-18']);
+    expect(run([{ from: ALWAYS, freq: 'semimonthly', days: [15, 31] }], '2027-02-01', 4)).toEqual(['2027-02-15', '2027-02-28', '2027-03-15', '2027-03-31']);
+    expect(run([{ from: ALWAYS, freq: 'monthly', days: [1] }], '2026-12-02', 2)).toEqual(['2027-01-01', '2027-02-01']);
+    expect(nextPayday(undefined, '2026-12-01')).toBeNull();
+  });
+  it('a new job leaves past paydays alone, unless correcting a mistake', () => {
+    const next: Pay = { from: '2026-12-10', freq: 'weekly', anchor: '2026-12-15' };
+    expect(run(changePay([every2], next, false), '2026-11-20', 4)).toEqual(['2026-11-20', '2026-12-04', '2026-12-15', '2026-12-22']);
+    expect(run(changePay([every2], next, true), '2026-11-20', 2)).toEqual(['2026-11-24', '2026-12-01']);
+  });
+  it('splits to the cent', () => { expect(splitAmount(10001, 2)).toEqual([5000, 5001]); expect(splitAmount(1003, 4).reduce((a, b) => a + b)).toBe(1003); });
+
+  const home = (over: Partial<Account> = {}): BankData => {
+    const d = bank([{ id: 'a', childId: 'c', kind: 'house', name: 'House expenses', schedule: null, graceDays: 3, split: 2, bills: [{ id: 'Rent', name: 'Rent', amount: 30001, day: 1, next: '2026-12-01' }], ...over }], []);
+    d.children[0].pays = [every2]; postBills(d, '2026-12-01'); return d;
+  };
+  const open = (d: BankData, today: string) => openDates(d.accounts[0], d.entries, today, d.children[0].pays).map((x) => [x.date, x.amount, x.late]);
+  it('half of each bill is due on each of the next two paydays', () => {
+    const d = home();
+    expect(open(d, '2026-12-02')).toEqual([['2026-12-04', 15000, false], ['2026-12-18', 15001, false], ['2027-01-01', 15000, false]]);
+    d.entries.push(e('payment', 10000, '2026-12-04'));
+    expect(open(d, '2026-12-08')[0]).toEqual(['2026-12-04', 5000, true]);
+  });
+  it('a skipped house payment moves, stays owed, and can be skipped again', () => {
+    const d = home(), a = d.accounts[0], pays = d.children[0].pays;
+    expect(moveTo(a, '2026-12-04', '2026-12-05', pays)).toBe('2026-12-18');
+    a.skips = [{ id: 's', date: '2026-12-04', amount: 15000, note: 'Hours cut', to: '2026-12-18' }];
+    expect(open(d, '2026-12-10')[0]).toEqual(['2026-12-18', 30001, false]);
+    expect(balance(d, 'a')).toBe(30001);
+    a.skips.push({ id: 't', date: '2026-12-18', amount: 30001, note: '', to: '2027-01-01' });
+    postBills(d, '2026-12-31');
+    expect(open(d, '2026-12-31')[0]).toEqual(['2027-01-01', 45001, false]);
+    expect(statementMessage(d, d.children[0], '2026-12')).toContain('Dec 4: Skipped $150.00, now due Dec 18 (Hours cut)');
+  });
+  it('without paydays, a skip moves to the next month still ahead', () => {
+    const d = home({ split: undefined });
+    expect(moveTo(d.accounts[0], '2026-12-01', '2027-01-20', undefined)).toBe('2027-02-01');
+  });
+  it('a loan can be due every payday, and skipping one adds it to the end', () => {
+    const a = acct('loan', sched({ freq: 'payday', start: '2026-12-01', amount: 5000 }));
+    const d = bank([a], [e('lend', 12000, '2026-11-01')]); d.children[0].pays = [every2];
+    expect(open(d, '2026-12-01')).toEqual([['2026-12-04', 5000, false], ['2026-12-18', 5000, false], ['2027-01-01', 2000, false]]);
+    a.skips = [{ id: 's', date: '2026-12-04', amount: 5000, note: '' }];
+    expect(open(d, '2026-12-10')).toEqual([['2026-12-18', 5000, false], ['2027-01-01', 5000, false], ['2027-01-15', 2000, false]]);
   });
 });
 describe('import', () => {
@@ -147,6 +198,10 @@ describe('messages', () => {
   });
 });
 describe('backup', () => {
+  it('keeps dates excused in an older backup', () => {
+    const old = { ...bank([acct('savings', { ...sched(), skipped: ['2026-11-06'] } as any)], []) };
+    expect(readData(JSON.stringify(old))!.accounts[0]).toMatchObject({ skips: [{ date: '2026-11-06', amount: 2000 }] });
+  });
   it('round trips and refuses junk', () => {
     const d = bank([acct('savings')], [e('deposit', 1, '2026-01-01')]);
     expect(readData(JSON.stringify(d))).toEqual(d);

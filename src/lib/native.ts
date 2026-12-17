@@ -66,8 +66,8 @@ export function refreshNotices(d: BankData): Promise<void> {
     const old = await LocalNotifications.getPending();
     if (old.notifications.length) await LocalNotifications.cancel({ notifications: old.notifications.map(({ id }) => ({ id })) });
     if (!d.settings.notify) return;
-    const who = new Map(d.children.map((c) => [c.id, c.name]));
-    const notifications = planNotices(d.accounts, d.entries, (a) => who.get(a.childId) ?? '', today(), money)
+    const who = new Map(d.children.map((c) => [c.id, c]));
+    const notifications = planNotices(d.accounts, d.entries, (a) => who.get(a.childId), today(), money)
       .map((n) => ({ id: n.id, title: n.title, body: n.body, schedule: { at: new Date(`${n.date}T09:00:00`) } }))
       .filter((n) => n.schedule.at.getTime() > Date.now());
     if (notifications.length) await LocalNotifications.schedule({ notifications });

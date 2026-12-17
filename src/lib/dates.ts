@@ -57,6 +57,8 @@ export function showDate(s: string, withYear = true): string {
   const name = MONTHS[m - 1];
   return `${name[0].toUpperCase()}${name.slice(1)} ${d}${withYear ? `, ${y}` : ''}`;
 }
-export const FREQ_LABEL: Record<Frequency, string> = {
-  weekly: 'Every week', biweekly: 'Every 2 weeks', semimonthly: 'On the 1st and 15th', monthly: 'Every month',
+const WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export const showDay = (s: string) => `${WEEK[new Date(s).getUTCDay()]}, ${showDate(s, false)}`;
+export const FREQ_LABEL: Record<Frequency | 'payday', string> = {
+  weekly: 'Every week', biweekly: 'Every 2 weeks', semimonthly: 'On the 1st and 15th', monthly: 'Every month', payday: 'Every payday',
 };

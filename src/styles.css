@@ -98,3 +98,4 @@ summary { min-height: 2.75rem; display: list-item; padding-top: 0.6rem; font-wei
 .bill-row { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 0.75rem; align-items: center; }
 .bill-row .money-input { font-size: 1.125rem; }
 small.late { color: var(--stamp); font-weight: 650; }
+.cover-note { position: relative; margin-top: 0.25rem; }

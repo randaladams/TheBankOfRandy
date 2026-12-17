@@ -26,13 +26,13 @@ export function balanceMessage(d: BankData, c: Child, today: string): string {
 export function reminderMessage(d: BankData, c: Child, today: string): string | null {
   const lines: string[] = [];
   for (const a of accountsOf(d, c.id)) {
-    const st = standing(a, d.entries, today);
+    const st = standing(a, d.entries, today, c.pays);
     if (!st) continue;
     if (a.kind === 'house') {
       if (st.behind > 0) {
-        const late = owedItems(a, d.entries, today).items.filter((i) => i.late);
+        const late = owedItems(a, d.entries, today, c.pays).items.filter((i) => i.late);
         lines.push(`Your share of house expenses is late. ${money(st.behind)} has been due since ${showDate(st.lateSince!)}:`);
-        for (const i of late) lines.push(`- ${entryTitle(i.entry)}, ${showDate(i.entry.date, false)}: ${money(i.left)}`);
+        for (const i of late) lines.push(`- ${entryTitle(i.entry)}, due ${showDate(i.due, false)}: ${money(i.left)}`);
       }
       if (st.next) lines.push(`Your ${st.behind > 0 ? 'next ' : ''}house expenses of ${money(st.next.amount)} are due ${showDate(st.next.date)}.`);
       continue;
@@ -57,6 +57,9 @@ export function statementMessage(d: BankData, c: Child, month: string): string {
       out.push(`${showDate(e.date, false)}: ${entryTitle(e)} ${signed(e) > 0 ? '+' : ''}${money(signed(e))}${src}`);
     }
     if (!rows.length) out.push('No activity');
+    for (const s of (a.skips ?? []).filter((x) => x.date.startsWith(month))) {
+      out.push(`${showDate(s.date, false)}: Skipped ${money(s.amount)}${s.to ? `, now due ${showDate(s.to, false)}` : ''}${s.note ? ` (${s.note})` : ''}`);
+    }
     out.push(`End: ${money(start + rows.reduce((n, e) => n + signed(e), 0))}`);
   }
   return out.join('\n');
