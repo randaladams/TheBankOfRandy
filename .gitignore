@@ -1,0 +1,17 @@
+node_modules/
+dist/
+dist-demo/
+
+# Never commit family data
+*.csv
+*.tsv
+*.xlsx
+*.ods
+*backup*.json
+/data/
+/private/
+
+# Android
+*.keystore
+*.jks
+local.properties

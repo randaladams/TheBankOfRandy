@@ -1,0 +1,37 @@
+{
+  "name": "thebankofrandy",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "android": "npm run build && cap sync android",
+    "demo": "vite build --mode demo"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/app-launcher": "^9.0.2",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/local-notifications": "^9.0.0",
+    "@capacitor/share": "^9.0.2",
+    "@fontsource-variable/atkinson-hyperlegible-next": "^5.3.1",
+    "@fontsource-variable/besley": "^5.3.1",
+    "papaparse": "^5.7.2",
+    "preact": "^11.3.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.0",
+    "@types/papaparse": "^5.5.3",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^5.1.2"
+  }
+}

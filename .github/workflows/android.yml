@@ -1,0 +1,40 @@
+name: Build Android app
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      VERSION_CODE: ${{ github.run_number }}
+      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm }
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 21 }
+      - run: npm ci
+      - run: npm test
+      - run: npm run android
+      - name: Build test app
+        if: env.KEYSTORE_BASE64 == ''
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+      - name: Build signed app
+        if: env.KEYSTORE_BASE64 != ''
+        working-directory: android
+        run: |
+          export KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_FILE"
+          ./gradlew assembleRelease --no-daemon
+          rm "$KEYSTORE_FILE"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bank-of-randy
+          path: android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error

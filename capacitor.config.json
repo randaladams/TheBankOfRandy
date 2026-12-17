@@ -1,0 +1,6 @@
+{
+  "appId": "com.randaladams.bankofrandy",
+  "appName": "Bank of Randy",
+  "webDir": "dist",
+  "plugins": { "LocalNotifications": { "iconColor": "#1D3F72" } }
+}

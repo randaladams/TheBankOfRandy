@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Bank of Randy</string>
+    <string name="title_activity_main">Bank of Randy</string>
+    <string name="package_name">com.randaladams.bankofrandy</string>
+    <string name="custom_url_scheme">com.randaladams.bankofrandy</string>
+</resources>
