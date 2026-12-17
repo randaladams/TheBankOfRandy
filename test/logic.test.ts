@@ -5,7 +5,8 @@ import { applyImport, guessMapping, parseTable, planImport, readSource } from '.
 import { balance, holdings } from '../src/lib/ledger';
 import { balanceMessage, reminderMessage, statementMessage, whatsappLink, whatsappNumber } from '../src/lib/messages';
 import { money, parseMoney } from '../src/lib/money';
-import { evaluate, planNotices } from '../src/lib/schedule';
+import { comingUp, nextMonth, owedItems, planNotices, postBills, standing } from '../src/lib/bills';
+import { evaluate } from '../src/lib/schedule';
 import { emptyData, type Account, type BankData, type Entry, type Schedule } from '../src/lib/types';
 
 const sched = (over: Partial<Schedule> = {}): Schedule => ({ amount: 2000, freq: 'weekly', start: '2026-11-06', graceDays: 2, skipped: [], ...over });
@@ -68,6 +69,40 @@ describe('late tracking', () => {
     expect(notes.map((x) => [x.date, x.body.split(' ')[0]])).toEqual([['2026-11-06', '$20.00'], ['2026-11-09', '$20.00'], ['2026-11-13', '$10.00'], ['2026-11-16', '$10.00']]);
   });
 });
+describe('house expenses', () => {
+  const bill = (id: string, amount: number, next: string) => ({ id, name: id, amount, day: Number(next.slice(8)), next });
+  const house = (...bills: ReturnType<typeof bill>[]): Account => ({ id: 'a', childId: 'c', kind: 'house', name: 'House expenses', schedule: null, graceDays: 3, bills });
+  it('keeps the 31st through short months', () => expect([nextMonth('2026-12-31', 31), nextMonth('2027-01-31', 31), nextMonth('2027-02-28', 31)]).toEqual(['2027-01-31', '2027-02-28', '2027-03-31']));
+  it('adds each month once, and leaves corrected or deleted months alone', () => {
+    const d = bank([house(bill('Rent', 30000, '2026-10-01'), bill('Food', 10000, '2026-10-15'))], []);
+    expect(postBills(d, '2026-11-14')).toBe(3);
+    expect(postBills(d, '2026-11-14')).toBe(0);
+    d.entries.find((x) => x.id === 'Food:2026-10-15')!.amount = 8750;
+    d.entries = d.entries.filter((x) => x.id !== 'Rent:2026-10-01');
+    expect(postBills(d, '2026-11-15')).toBe(1);
+    expect(balance(d, 'a')).toBe(8750 + 30000 + 10000);
+  });
+  it('changing the amount only affects later months', () => {
+    const d = bank([house(bill('Rent', 30000, '2026-10-01'))], []); postBills(d, '2026-10-02');
+    d.accounts[0].bills![0].amount = 35000; postBills(d, '2026-11-02');
+    expect(d.entries.map((x) => x.amount)).toEqual([30000, 35000]);
+  });
+  it('payments cover the oldest first; late after the grace period', () => {
+    const d = bank([house(bill('Rent', 30000, '2026-10-01'), bill('Food', 10000, '2026-10-01'))], [e('payment', 35000, '2026-10-02')]);
+    postBills(d, '2026-11-01');
+    expect(owedItems(d.accounts[0], d.entries, '2026-11-04').items.map((i) => [i.entry.note, i.left, i.late])).toEqual([['Rent', 0, false], ['Food', 5000, true], ['Rent', 30000, false], ['Food', 10000, false]]);
+    expect(standing(d.accounts[0], d.entries, '2026-11-04')).toEqual({ behind: 5000, lateSince: '2026-10-01', next: { date: '2026-11-01', amount: 40000 } });
+    expect(standing(d.accounts[0], d.entries, '2026-11-05')).toMatchObject({ behind: 45000, next: { date: '2026-12-01', amount: 40000 } });
+    expect(reminderMessage(d, d.children[0], '2026-11-04')).toContain('- Food, Oct 1: $50.00');
+    expect(holdings(d)).toMatchObject({ held: 0, owed: 45000 });
+  });
+  it('paying ahead reduces what comes next', () => {
+    const d = bank([house(bill('Rent', 30000, '2026-12-01'))], [e('payment', 40000, '2026-11-20')]);
+    expect(comingUp(d.accounts[0], d.entries, '2026-11-21', 2)).toEqual([{ date: '2027-01-01', amount: 20000 }, { date: '2027-02-01', amount: 30000 }]);
+    expect(balanceMessage(d, d.children[0], '2026-11-21')).toContain('paid ahead by $400.00');
+    expect(planNotices(d.accounts, d.entries, () => 'Emma', '2026-11-21', money)[0]).toMatchObject({ date: '2027-01-01', body: '$200.00 is due.' });
+  });
+});
 describe('import', () => {
   const plan = (csv: string, d = emptyData(), over = {}) => { const t = parseTable(csv); return planImport(t, { ...guessMapping(t), ...over }, d); };
   const csv = 'Bank of Randy,,,,,\nDate,Name,Account,Type,Amount,Method,Notes\n1/5/2025,Emma,Savings,Deposit,"$1,020.00",Cash App,bday\n1/6/2025,Emma,Savings,Withdrawal,$5.00,cash,\n1/7/2025,Emma,Loan,Payment,$10,check 12,\n1/7/2025,Emma,Loan,Payment,$10,check 12,\nTotal,,,,$1040,,\n1/8/2025,Emma,Savings,Mystery,$3,,';
@@ -115,6 +150,7 @@ describe('backup', () => {
   it('round trips and refuses junk', () => {
     const d = bank([acct('savings')], [e('deposit', 1, '2026-01-01')]);
     expect(readData(JSON.stringify(d))).toEqual(d);
+    expect(readData(JSON.stringify({ ...d, accounts: [{ ...acct('savings'), bills: [{ amount: 5 }] }] }))).toBeNull();
     for (const bad of ['', '{', '{}', '[]', '{"version":1}', JSON.stringify({ ...d, entries: [{ amount: 1.5, date: '2026-01-01', type: 'deposit' }] })]) expect(readData(bad)).toBeNull();
   });
 });

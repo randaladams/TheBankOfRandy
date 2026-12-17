@@ -7,7 +7,7 @@ import { Share } from '@capacitor/share';
 import { today } from './dates';
 import { money } from './money';
 import { whatsappLink } from './messages';
-import { planNotices } from './schedule';
+import { planNotices } from './bills';
 import type { BankData } from './types';
 
 export const isNative = Capacitor.isNativePlatform();

@@ -1,11 +1,12 @@
 import { useState } from 'preact/hooks';
 import { FREQ_LABEL, showDate, today } from '../lib/dates';
+import { datesDue } from '../lib/bills';
 import { accountsOf, balance, isBankSource, signed } from '../lib/ledger';
 import { money, moneyInput } from '../lib/money';
 import { balanceMessage, reminderMessage, statementMessage, whatsappNumber } from '../lib/messages';
 import { allowNotices, isNative, openWhatsApp, shareText } from '../lib/native';
 import { change, data } from '../lib/store';
-import { newId, SOURCES, TYPE_LABEL, TYPES_FOR, type Account, type AccountKind, type Child, type Entry, type EntryType, type Frequency, type SourceId, type Transfer } from '../lib/types';
+import { DEFAULT_NAME, newId, SOURCES, TYPE_LABEL, TYPES_FOR, type Account, type AccountKind, type Bill, type Child, type Entry, type EntryType, type Frequency, type SourceId, type Transfer } from '../lib/types';
 import { Choice, DangerButton, Field, MoneyField, readAmount, Sheet } from './kit';
 
 type Close = { onClose: () => void };
@@ -22,7 +23,7 @@ export function EntryForm({ childId, accountId, entry, onClose }: Close & { chil
   const [note, setNote] = useState(entry?.note ?? '');
   const [tried, setTried] = useState(false);
   const cents = readAmount(amount);
-  const moves = type !== 'interest' && type !== 'charge' && type !== 'opening';
+  const moves = type !== 'interest' && type !== 'charge' && type !== 'opening' && type !== 'bill';
   const before = balance(data, acctId) - (entry && entry.accountId === acctId ? signed(entry) : 0);
   const after = cents === null ? null : before + signed({ type, amount: cents });
 
@@ -46,7 +47,7 @@ export function EntryForm({ childId, accountId, entry, onClose }: Close & { chil
           {acct.kind === 'savings' && source && isBankSource(source) && <p class="hint">This counts as already in your bank, so don't add a bank transfer for it.</p>}
         </>}
         <Field label="Date" error={tried && !date ? 'Pick a date' : undefined}><input type="date" value={date} onInput={(e) => setDate(e.currentTarget.value)} /></Field>
-        <Field label="Note"><input value={note} placeholder="Optional" onInput={(e) => setNote(e.currentTarget.value)} /></Field>
+        <Field label={type === 'bill' ? "What it's for" : 'Note'}><input value={note} placeholder={type === 'bill' ? 'Like Food or Electric' : 'Optional'} onInput={(e) => setNote(e.currentTarget.value)} /></Field>
         {after !== null && <p class={`result ${after < 0 ? 'warn' : ''}`}>
           {acct.kind === 'savings' ? 'New balance' : 'Will owe'}: <strong>{money(after)}</strong>
           {after < 0 && (acct.kind === 'savings' ? ' This is more than they have saved.' : ' This is more than they owe.')}</p>}
@@ -63,6 +64,7 @@ export function ChildForm({ child, onClose, onDeleted }: Close & { child?: Child
   const [phone, setPhone] = useState(child?.phone ?? '');
   const [hasSavings, setSavings] = useState(true);
   const [hasLoan, setLoan] = useState(false);
+  const [hasHouse, setHouse] = useState(false);
   const [color, setColor] = useState(child?.color ?? data.children.length % 6);
   const [tried, setTried] = useState(false);
   const clash = data.children.some((c) => c.id !== child?.id && c.name.trim().toLowerCase() === name.trim().toLowerCase());
@@ -77,6 +79,7 @@ export function ChildForm({ child, onClose, onDeleted }: Close & { child?: Child
       d.children.push({ id, name: name.trim(), phone: phone.trim(), color });
       if (hasSavings) d.accounts.push({ id: newId(), childId: id, kind: 'savings', name: 'Savings', schedule: null });
       if (hasLoan) d.accounts.push({ id: newId(), childId: id, kind: 'loan', name: 'Loan', schedule: null });
+      if (hasHouse) d.accounts.push({ id: newId(), childId: id, kind: 'house', name: DEFAULT_NAME.house, schedule: null, bills: [], graceDays: 3 });
     });
     onClose();
   };
@@ -89,7 +92,8 @@ export function ChildForm({ child, onClose, onDeleted }: Close & { child?: Child
           {['Navy', 'Oxblood', 'Forest', 'Plum', 'Petrol', 'Umber'].map((c, i) => <button type="button" key={c} class={`swatch cover-${i}`} aria-label={c} aria-pressed={i === color} onClick={() => setColor(i)} />)}</div></fieldset>
         {!child && <fieldset class="choice"><legend class="field-label">Accounts</legend>
           <label class="check"><input type="checkbox" checked={hasSavings} onChange={(e) => setSavings(e.currentTarget.checked)} /> Savings you hold for them</label>
-          <label class="check"><input type="checkbox" checked={hasLoan} onChange={(e) => setLoan(e.currentTarget.checked)} /> A loan they owe you</label></fieldset>}
+          <label class="check"><input type="checkbox" checked={hasLoan} onChange={(e) => setLoan(e.currentTarget.checked)} /> A loan they owe you</label>
+          <label class="check"><input type="checkbox" checked={hasHouse} onChange={(e) => setHouse(e.currentTarget.checked)} /> Their share of house expenses</label></fieldset>}
         <button class="btn primary">{child ? 'Save changes' : 'Add child'}</button>
       </form>
       {child && <DangerButton label={`Delete ${child.name}`} confirm="Delete everything" detail={`Delete ${child.name} with all accounts and history? This can't be undone. Make a backup first if you might want it.`}
@@ -111,24 +115,32 @@ export function AccountForm({ childId, account, onClose, onDeleted }: Close & { 
   const [amount, setAmount] = useState(s ? moneyInput(s.amount) : '');
   const [freq, setFreq] = useState<Frequency>(s?.freq ?? 'monthly');
   const [start, setStart] = useState(s?.start ?? today());
-  const [grace, setGrace] = useState(String(s?.graceDays ?? 3));
+  const [grace, setGrace] = useState(String(s?.graceDays ?? account?.graceDays ?? 3));
+  const [bills, setBills] = useState(['Rent', 'Phones', 'Food'].map((n) => ({ name: n, amount: '' })));
   const [tried, setTried] = useState(false);
   const [loanAmount, setLoanAmount] = useState('');
   const cents = readAmount(amount), g = /^\d{1,2}$/.test(grace.trim()) ? Number(grace) : null;
   const loanCents = loanAmount.trim() ? readAmount(loanAmount) : 0;
+  const house = kind === 'house', newHouse = house && !account;
+  const typed = newHouse ? bills.filter((b) => b.amount.trim()) : [];
+  const billsOk = typed.every((b) => b.name.trim() && readAmount(b.amount) !== null);
+  const setBill = (i: number, p: Partial<{ name: string; amount: string }>) => setBills(bills.map((b, n) => (n === i ? { ...b, ...p } : b)));
   const word = kind === 'loan' ? 'payment' : 'deposit';
   const save = async (e: Event) => {
     e.preventDefault(); setTried(true);
     if (on && (cents === null || g === null || !start)) return;
     if (!account && kind === 'loan' && loanCents === null) return;
-    const schedule = on ? { amount: cents!, freq, start, graceDays: g!, skipped: s?.skipped ?? [] } : null;
-    const finalName = name.trim() || (kind === 'loan' ? 'Loan' : 'Savings');
-    const firstSchedule = on && !data.settings.notify && !data.accounts.some((a) => a.schedule);
+    if (house && (g === null || (typed.length > 0 && (!billsOk || !start)))) return;
+    const schedule = on && !house ? { amount: cents!, freq, start, graceDays: g!, skipped: s?.skipped ?? [] } : null;
+    const finalName = name.trim() || DEFAULT_NAME[kind];
+    const extra = house ? { graceDays: g! } : {};
+    const firstSchedule = (on || typed.length > 0) && !data.settings.notify && !data.accounts.some((a) => a.schedule || a.bills?.length);
     change((d) => {
-      if (account) Object.assign(d.accounts.find((a) => a.id === account.id)!, { name: finalName, schedule });
+      if (account) Object.assign(d.accounts.find((a) => a.id === account.id)!, { name: finalName, schedule, ...extra });
       else {
         const id = newId();
-        d.accounts.push({ id, childId, kind, name: finalName, schedule });
+        d.accounts.push({ id, childId, kind, name: finalName, schedule, ...extra,
+          ...(house ? { bills: typed.map((b): Bill => ({ id: newId(), name: b.name.trim(), amount: readAmount(b.amount)!, day: Number(start.slice(8)), next: start })) } : {}) });
         if (kind === 'loan' && loanCents) d.entries.push({ id: newId(), accountId: id, type: 'opening', amount: loanCents, date: today(), source: 'unknown', note: '' });
       }
     });
@@ -138,11 +150,26 @@ export function AccountForm({ childId, account, onClose, onDeleted }: Close & { 
   return (
     <Sheet title={account ? `Edit ${account.name}` : 'Add an account'} onClose={onClose}>
       <form onSubmit={save}>
-        {!account && <Choice label="Kind" value={kind} options={[{ id: 'loan', label: 'Loan they owe you' }, { id: 'savings', label: 'Savings you hold' }]} onPick={setKind} />}
-        <Field label="Name"><input value={name} placeholder={kind === 'loan' ? 'Loan, or something like Car' : 'Savings'} onInput={(e) => setName(e.currentTarget.value)} /></Field>
+        {!account && <Choice label="Kind" value={kind} options={[{ id: 'loan', label: 'Loan they owe you' }, { id: 'house', label: 'Monthly house expenses' }, { id: 'savings', label: 'Savings you hold' }]} onPick={setKind} />}
+        <Field label="Name"><input value={name} placeholder={kind === 'loan' ? 'Loan, or something like Car' : DEFAULT_NAME[kind]} onInput={(e) => setName(e.currentTarget.value)} /></Field>
         {!account && kind === 'loan' && <MoneyField label="Owed today" value={loanAmount} onInput={setLoanAmount} hint="Leave empty if you'll import the history." error={tried && loanCents === null ? NEED_AMOUNT : undefined} />}
-        <label class="check"><input type="checkbox" checked={on} onChange={(e) => setOn(e.currentTarget.checked)} /> They should make a regular {word}</label>
-        {on && <div class="nested">
+        {newHouse && <>
+          <fieldset class="choice"><legend class="field-label">Their monthly share</legend>
+            <p class="hint">Leave out any that don't apply. You can correct a single month later.</p>
+            <div class="bill-rows">{bills.map((b, i) => (
+              <div class="bill-row" key={i}>
+                <input aria-label={`Expense ${i + 1} name`} value={b.name} placeholder="Name" onInput={(e) => setBill(i, { name: e.currentTarget.value })} />
+                <span class="money-input"><span aria-hidden="true">$</span><input aria-label={`${b.name || `Expense ${i + 1}`} amount`} inputMode="decimal" autocomplete="off" placeholder="0.00" value={b.amount} onInput={(e) => setBill(i, { amount: e.currentTarget.value })} /></span>
+              </div>))}</div>
+            <button type="button" class="plain" onClick={() => setBills([...bills, { name: '', amount: '' }])}>Add another expense</button>
+            {tried && !billsOk && <p class="field-error" role="alert">Each expense needs a name and an amount like 25.00.</p>}
+          </fieldset>
+          <Field label="First due date" hint="You can give each expense its own day later."><input type="date" value={start} onInput={(e) => setStart(e.currentTarget.value)} /></Field>
+          <PastNote bills={billsOk ? typed.map((b) => readAmount(b.amount)!) : []} start={start} />
+        </>}
+        {house && <Field label="Days allowed before it's late" error={tried && g === null ? 'Enter a number from 0 to 99' : undefined}><input inputMode="numeric" value={grace} onInput={(e) => setGrace(e.currentTarget.value)} /></Field>}
+        {!house && <label class="check"><input type="checkbox" checked={on} onChange={(e) => setOn(e.currentTarget.checked)} /> They should make a regular {word}</label>}
+        {on && !house && <div class="nested">
           <MoneyField label={`Each ${word}`} value={amount} onInput={setAmount} error={tried && cents === null ? NEED_AMOUNT : undefined} />
           <Field label="How often"><select value={freq} onChange={(e) => setFreq(e.currentTarget.value as Frequency)}>{Object.entries(FREQ_LABEL).map(([id, l]) => <option value={id} key={id}>{l}</option>)}</select></Field>
           <Field label="First due date" hint="Late tracking starts here. Earlier history isn't judged."><input type="date" value={start} onInput={(e) => setStart(e.currentTarget.value)} /></Field>
@@ -152,6 +179,47 @@ export function AccountForm({ childId, account, onClose, onDeleted }: Close & { 
       </form>
       {account && <DangerButton label="Delete account" confirm="Delete account" detail={`Delete ${account.name} and all its entries? This can't be undone.`}
         onConfirm={() => { change((d) => { d.accounts = d.accounts.filter((a) => a.id !== account.id); d.entries = d.entries.filter((e) => e.accountId !== account.id); }); onDeleted?.(); onClose(); }} />}
+    </Sheet>
+  );
+}
+
+/** Warns before a past date fills in months of bills at once. */
+function PastNote({ bills, start }: { bills: number[]; start: string }) {
+  const n = start ? datesDue({ next: start, day: Number(start.slice(8)) }, today()).length : 0;
+  if (!n || !bills.length) return null;
+  const total = bills.reduce((x, y) => x + y, 0) * n;
+  return <p class="result">Saving adds {n === 1 ? "this month's bill" : `${n} months of bills`} now: <strong>{money(total)}</strong></p>;
+}
+
+export function BillForm({ account, bill, onClose }: Close & { account: Account; bill?: Bill }) {
+  const [name, setName] = useState(bill?.name ?? '');
+  const [amount, setAmount] = useState(bill ? moneyInput(bill.amount) : '');
+  const [date, setDate] = useState(bill?.next ?? today());
+  const [tried, setTried] = useState(false);
+  const cents = readAmount(amount);
+  const save = (e: Event) => {
+    e.preventDefault(); setTried(true);
+    if (!name.trim() || cents === null || !date) return;
+    // An untouched date keeps its original day, so a bill due on the 31st survives February.
+    const day = bill && date === bill.next ? bill.day : Number(date.slice(8));
+    change((d) => {
+      const a = d.accounts.find((x) => x.id === account.id)!;
+      const row: Bill = { id: bill?.id ?? newId(), name: name.trim(), amount: cents, day, next: date };
+      a.bills = bill ? (a.bills ?? []).map((b) => (b.id === bill.id ? row : b)) : [...(a.bills ?? []), row];
+    });
+    onClose();
+  };
+  return (
+    <Sheet title={bill ? `Edit ${bill.name}` : 'Add a monthly expense'} onClose={onClose}>
+      <form onSubmit={save}>
+        <Field label="Name" error={tried && !name.trim() ? 'Enter a name' : undefined}><input value={name} placeholder="Like Rent, Phones or Food" onInput={(e) => setName(e.currentTarget.value)} /></Field>
+        <MoneyField label="Their share each month" value={amount} onInput={setAmount} error={tried && cents === null ? NEED_AMOUNT : undefined} hint={bill ? 'Changes future months only. To correct a past month, tap it in the history.' : undefined} />
+        <Field label={bill ? 'Next due date' : 'First due date'} hint="It repeats on this day every month." error={tried && !date ? 'Pick a date' : undefined}><input type="date" value={date} onInput={(e) => setDate(e.currentTarget.value)} /></Field>
+        <PastNote bills={cents === null ? [] : [cents]} start={date} />
+        <button class="btn primary">{bill ? 'Save changes' : 'Add expense'}</button>
+      </form>
+      {bill && <DangerButton label={`Stop ${bill.name}`} confirm="Stop it" detail={`Stop adding ${bill.name} each month? Bills already in the history stay there.`}
+        onConfirm={() => { change((d) => { const a = d.accounts.find((x) => x.id === account.id)!; a.bills = (a.bills ?? []).filter((b) => b.id !== bill.id); }); onClose(); }} />}
     </Sheet>
   );
 }
@@ -176,7 +244,7 @@ export function TransferForm({ transfer, onClose }: Close & { transfer?: Transfe
     <Sheet title={transfer ? 'Edit transfer' : 'Add bank transfer'} onClose={onClose}>
       <form onSubmit={save}>
         <Choice label="Direction" value={direction} options={[{ id: 'toBank', label: 'Into my bank' }, { id: 'fromBank', label: 'Out of my bank' }]} onPick={setDir} />
-        <Choice label="Whose money" value={moneyOf} options={[{ id: 'savings', label: "The kids' savings" }, { id: 'loans', label: 'Loan payments I received' }]} onPick={setMoney} />
+        <Choice label="Whose money" value={moneyOf} options={[{ id: 'savings', label: "The kids' savings" }, { id: 'loans', label: 'Payments they made to me' }]} onPick={setMoney} />
         <MoneyField label="Amount" value={amount} onInput={setAmount} error={tried && cents === null ? NEED_AMOUNT : undefined} />
         <Choice label={direction === 'toBank' ? 'Moved from' : 'Moved to'} value={source} options={SOURCES.filter((s) => !isBankSource(s.id))} onPick={setSource} />
         <Field label="Date"><input type="date" value={date} onInput={(e) => setDate(e.currentTarget.value)} /></Field>

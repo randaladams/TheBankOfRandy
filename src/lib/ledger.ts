@@ -1,6 +1,6 @@
 import type { Account, BankData, Entry, EntryType, SourceId } from './types';
 
-const PLUS: EntryType[] = ['opening', 'deposit', 'interest', 'lend', 'charge'];
+const PLUS: EntryType[] = ['opening', 'deposit', 'interest', 'lend', 'charge', 'bill'];
 /** Effect on the account's balance. On a loan, the balance is what the child owes. */
 export const signed = (e: Pick<Entry, 'type' | 'amount'>) => (PLUS.includes(e.type) ? e.amount : -e.amount);
 
@@ -19,15 +19,17 @@ export function withRunning(entries: Entry[]): { entry: Entry; after: number }[]
 }
 
 export const accountsOf = (d: BankData, childId: string) =>
-  d.accounts.filter((a) => a.childId === childId).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'savings' ? -1 : 1));
+  d.accounts.filter((a) => a.childId === childId).sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind));
+const ORDER = ['savings', 'loan', 'house'];
 
 export function childTotals(d: BankData, childId: string) {
-  let savings = 0, loans = 0;
+  let savings = 0, loans = 0, house = 0;
   for (const a of accountsOf(d, childId)) {
     if (a.kind === 'savings') savings += balance(d, a.id);
-    else loans += balance(d, a.id);
+    else if (a.kind === 'loan') loans += balance(d, a.id);
+    else house += balance(d, a.id);
   }
-  return { savings, loans };
+  return { savings, loans, house };
 }
 
 /** Money that arrives in, or is paid out of, the bank without a separate transfer. */

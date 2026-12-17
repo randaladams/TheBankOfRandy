@@ -1,8 +1,9 @@
-export type AccountKind = 'savings' | 'loan';
+export type AccountKind = 'savings' | 'loan' | 'house';
 export type Frequency = 'weekly' | 'biweekly' | 'semimonthly' | 'monthly';
 export type EntryType =
   | 'opening' | 'deposit' | 'withdrawal' | 'interest' // savings
-  | 'lend' | 'payment' | 'charge'; // loans (plus 'opening')
+  | 'lend' | 'payment' | 'charge' // loans (plus 'opening')
+  | 'bill'; // house expenses (plus 'payment', 'charge' and 'opening')
 export type SourceId =
   | 'cash' | 'check' | 'cashapp' | 'venmo' | 'zelle' | 'paypal' | 'bank' | 'other' | 'unknown';
 
@@ -16,8 +17,16 @@ export interface Schedule {
   skipped: string[]; // due dates Randy has excused
 }
 
+/** One monthly house expense, such as the child's share of rent. */
+export interface Bill {
+  id: string; name: string; amount: number;
+  day: number; // day of the month it is due; short months use their last day
+  next: string; // the next due date that hasn't been added to the account yet
+}
+
 export interface Account {
   id: string; childId: string; kind: AccountKind; name: string; schedule: Schedule | null;
+  bills?: Bill[]; graceDays?: number; // house expenses only
 }
 
 /** Amounts are always positive whole cents; `type` decides the direction. */
@@ -29,7 +38,7 @@ export interface Entry {
 export interface Transfer {
   id: string; date: string; amount: number;
   direction: 'toBank' | 'fromBank';
-  money: 'savings' | 'loans'; // kids' savings, or loan payments (Randy's own money)
+  money: 'savings' | 'loans'; // kids' savings, or payments they made to Randy (his own money)
   source: SourceId; note: string;
 }
 
@@ -60,12 +69,16 @@ export const sourceLabel = (s: SourceId) => SOURCES.find((x) => x.id === s)?.lab
 
 export const TYPE_LABEL: Record<EntryType, string> = {
   opening: 'Starting balance', deposit: 'Deposit', withdrawal: 'Withdrawal', interest: 'Interest',
-  lend: 'Money lent', payment: 'Loan payment', charge: 'Interest or fee',
+  lend: 'Money lent', payment: 'Payment', charge: 'Interest or fee', bill: 'House bill',
 };
 export const TYPES_FOR: Record<AccountKind, EntryType[]> = {
   savings: ['deposit', 'withdrawal', 'interest', 'opening'],
   loan: ['payment', 'lend', 'charge', 'opening'],
+  house: ['payment', 'bill', 'charge', 'opening'],
 };
+export const DEFAULT_NAME: Record<AccountKind, string> = { savings: 'Savings', loan: 'Loan', house: 'House expenses' };
+/** Bills read better by name ("Rent") than by type. */
+export const entryTitle = (e: Pick<Entry, 'type' | 'note'>) => (e.type === 'bill' && e.note ? e.note : TYPE_LABEL[e.type]);
 
 export const newId = () =>
   globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;

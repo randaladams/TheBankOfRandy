@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { readData } from './backup';
+import { datesDue, postBills } from './bills';
+import { today } from './dates';
 import { refreshNotices, readSlots, writeSlot } from './native';
 import { emptyData, type BankData } from './types';
 
@@ -10,7 +12,7 @@ const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((f) => f());
 
 export async function load(demo?: BankData) {
-  if (demo) { data = demo; status = 'ready'; emit(); return; }
+  if (demo) { data = demo; postBills(data, today()); status = 'ready'; emit(); return; }
   try {
     const slots = await readSlots();
     const good = slots.map(readData).filter((x): x is BankData => !!x).sort((a, b) => b.rev - a.rev);
@@ -20,7 +22,7 @@ export async function load(demo?: BankData) {
     status = 'ready';
   } catch (e) { console.error(e); status = 'broken'; }
   emit();
-  if (status === 'ready') void refreshNotices(data);
+  if (status === 'ready') { catchUp(); void refreshNotices(data); }
 }
 
 let queue: Promise<void> = Promise.resolve();
@@ -36,6 +38,7 @@ function save() {
 export function change(fn: (d: BankData) => void) {
   const next: BankData = structuredClone(data);
   fn(next);
+  postBills(next, today());
   next.rev = data.rev + 1;
   data = next;
   save(); emit();
@@ -43,6 +46,7 @@ export function change(fn: (d: BankData) => void) {
 export const replaceAll = (d: BankData) => {
   const rev = data.rev;
   data = { ...d, rev: rev + 1 };
+  postBills(data, today());
   status = 'ready';
   save(); emit();
 };
@@ -52,4 +56,9 @@ export function useBank(): BankData {
   useEffect(() => { const f = () => tick((n) => n + 1); listeners.add(f); f(); /* data may have loaded before this ran */ return () => { listeners.delete(f); }; }, []);
   return data;
 }
-export const nudge = emit;
+/** Adds any monthly bills that came due while the app was closed. */
+function catchUp() {
+  const now = today();
+  if (data.accounts.some((a) => a.bills?.some((b) => datesDue(b, now).length))) change(() => {});
+}
+export const nudge = () => { if (status === 'ready') catchUp(); emit(); };

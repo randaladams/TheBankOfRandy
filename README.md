@@ -8,6 +8,7 @@ All data stays on the phone. `.gitignore` blocks the usual file types, but check
 ## What it does
 
 - Savings and loan accounts for each child, with a running balance
+- Monthly house expenses (rent, phones, food and so on): each child's share is added on its due date, and any month can be corrected
 - Deposits, withdrawals, loan payments, interest and fees, each with where the money came from
 - Regular due dates with a grace period: on time, partly paid, late or excused
 - Phone reminders when money is due or late

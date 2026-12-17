@@ -81,37 +81,3 @@ export function evaluate(account: Account, entries: Entry[], today: string): Sch
     lateSince: lateOnes[0]?.date ?? null,
   };
 }
-
-export interface PlannedNotice { id: number; title: string; body: string; date: string }
-
-/** Phone notifications for the coming due dates. Rebuilt whenever anything changes. */
-export function planNotices(
-  accounts: Account[], entries: Entry[], nameOf: (a: Account) => string, today: string, fmt: (c: number) => string,
-): PlannedNotice[] {
-  const out: PlannedNotice[] = [];
-  for (const a of accounts) {
-    const st = evaluate(a, entries, today);
-    const s = a.schedule;
-    if (!st || !s || !st.next) continue;
-    const what = a.kind === 'loan' ? 'loan payment' : 'savings deposit';
-    let n = 0;
-    while (dueDate(s.start, s.freq, n) < st.next.date) n++;
-    let left = a.kind === 'loan'
-      ? entries.reduce((sum, e) => (e.accountId === a.id ? sum + signed(e) : sum), 0) - st.behind
-      : Infinity;
-    for (let k = 0; k < 3; k++) {
-      const date = dueDate(s.start, s.freq, n + k);
-      if (s.skipped.includes(date)) continue;
-      const amount = Math.min(left, k === 0 ? st.next.amount - st.next.paid : s.amount);
-      if (amount <= 0) break;
-      left -= amount;
-      out.push({ id: 0, date, title: `${nameOf(a)}: ${what} due today`, body: `${fmt(amount)} is due.` });
-      out.push({
-        id: 0, date: addDays(date, s.graceDays + 1), title: `${nameOf(a)}: ${what} is late`,
-        body: `${fmt(amount)} was due. Tap to record it or send a reminder.`,
-      });
-    }
-  }
-  return out.filter((x) => x.date >= today).sort((a, b) => (a.date < b.date ? -1 : 1)).slice(0, 60)
-    .map((x, i) => ({ ...x, id: i + 1 }));
-}

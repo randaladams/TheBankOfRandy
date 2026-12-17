@@ -1,21 +1,22 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { readData } from '../lib/backup';
+import { owedItems, standing, type Standing } from '../lib/bills';
 import { FREQ_LABEL, showDate, today } from '../lib/dates';
 import { accountsOf, balance, childTotals, entriesOf, holdings, loanProgress, signed, withRunning } from '../lib/ledger';
 import { money } from '../lib/money';
 import { allowNotices, isNative, onBackAndResume, shareFile } from '../lib/native';
-import { evaluate, type DueStatus, type ScheduleState } from '../lib/schedule';
+import { evaluate, type DueStatus } from '../lib/schedule';
 import { change, nudge, replaceAll, saveError, status, useBank } from '../lib/store';
-import { emptyData, sourceLabel, TYPE_LABEL, type Account, type BankData, type Child, type Entry, type Transfer } from '../lib/types';
-import { AccountForm, ChildForm, EntryForm, MessageForm, TransferForm } from './forms';
+import { emptyData, entryTitle, sourceLabel, type Account, type BankData, type Bill, type Child, type Entry, type Transfer } from '../lib/types';
+import { AccountForm, BillForm, ChildForm, EntryForm, MessageForm, TransferForm } from './forms';
 import { ImportScreen } from './import';
 import { DangerButton, Field } from './kit';
 
 type Route = { at: 'kids' | 'bank' | 'more' | 'import' } | { at: 'child' | 'account'; id: string };
 type Open =
   | { form: 'entry'; childId: string; accountId?: string; entry?: Entry }
-  | { form: 'child'; child?: Child } | { form: 'account'; childId: string; account?: Account }
+  | { form: 'child'; child?: Child } | { form: 'account'; childId: string; account?: Account } | { form: 'bill'; account: Account; bill?: Bill }
   | { form: 'transfer'; transfer?: Transfer } | { form: 'message'; child: Child; first?: 'reminder' } | null;
 
 export function BankApp({ banner }: { banner?: ComponentChildren }) {
@@ -56,6 +57,7 @@ export function BankApp({ banner }: { banner?: ComponentChildren }) {
       {open?.form === 'entry' && <EntryForm {...open} onClose={close} />}
       {open?.form === 'child' && <ChildForm child={open.child} onClose={close} onDeleted={() => tab('kids')} />}
       {open?.form === 'account' && <AccountForm {...open} onClose={close} onDeleted={back} />}
+      {open?.form === 'bill' && <BillForm {...open} onClose={close} />}
       {open?.form === 'transfer' && <TransferForm {...open} onClose={close} />}
       {open?.form === 'message' && <MessageForm {...open} onClose={close} />}
     </>
@@ -73,7 +75,7 @@ function Rosette() {
 }
 
 function behindOf(d: BankData, childId: string) {
-  return accountsOf(d, childId).reduce((n, a) => n + (evaluate(a, d.entries, today())?.behind ?? 0), 0);
+  return accountsOf(d, childId).reduce((n, a) => n + (standing(a, d.entries, today())?.behind ?? 0), 0);
 }
 
 function Kids({ d, go, open }: { d: BankData; go: (r: Route) => void; open: (o: Open) => void }) {
@@ -96,6 +98,7 @@ function Kids({ d, go, open }: { d: BankData; go: (r: Route) => void; open: (o: 
             <span class="book-figures">
               {accts.some((a) => a.kind === 'savings') && <span><small>Saved</small>{money(t.savings)}</span>}
               {accts.some((a) => a.kind === 'loan') && <span><small>Owes</small>{money(t.loans)}</span>}
+              {accts.some((a) => a.kind === 'house') && <span><small>House</small>{money(t.house)}</span>}
               {!accts.length && <span><small>No accounts yet</small></span>}
             </span>
             {late > 0 && <span class="stamp">Late {money(late)}</span>}
@@ -105,12 +108,12 @@ function Kids({ d, go, open }: { d: BankData; go: (r: Route) => void; open: (o: 
   );
 }
 
-function ScheduleLine({ a, st }: { a: Account; st: ScheduleState | null }) {
-  if (!a.schedule || !st) return null;
+function ScheduleLine({ st }: { st: Standing | null }) {
+  if (!st) return null;
   return (
     <p class="sched">
       {st.behind > 0 && <strong class="late">{money(st.behind)} late since {showDate(st.lateSince!, false)}. </strong>}
-      {st.next ? `${st.next.paid ? 'Remaining ' : ''}${money(st.next.amount - st.next.paid)} due ${showDate(st.next.date, false)}.` : st.behind ? '' : 'Nothing due.'}
+      {st.next ? `${money(st.next.amount)} due ${showDate(st.next.date, false)}.` : st.behind ? '' : 'Nothing due.'}
     </p>
   );
 }
@@ -126,14 +129,14 @@ function ChildScreen({ d, child, go, back, open }: { d: BankData; child: Child; 
         {accts.length > 0 && <button class="btn" onClick={() => open({ form: 'message', child, first: behindOf(d, child.id) > 0 ? 'reminder' : undefined })}>WhatsApp</button>}
       </div>
       {accts.map((a) => {
-        const st = evaluate(a, d.entries, today()), p = a.kind === 'loan' ? loanProgress(d, a) : null, recent = entriesOf(d, a.id).reverse().slice(0, 3);
+        const st = standing(a, d.entries, today()), p = a.kind === 'loan' ? loanProgress(d, a) : null, recent = entriesOf(d, a.id).reverse().slice(0, 3);
         return (
           <section class="panel" key={a.id}>
             <button class="acct" onClick={() => go({ at: 'account', id: a.id })}>
-              <span>{a.name}<small>{a.kind === 'loan' ? 'Owes you' : 'You hold'}</small></span><strong class="figure">{money(balance(d, a.id))}</strong></button>
+              <span>{a.name}<small>{a.kind === 'savings' ? 'You hold' : 'Owes you'}</small></span><strong class="figure">{money(balance(d, a.id))}</strong></button>
             {p && p.lent > 0 && <><progress max={p.lent} value={Math.min(p.paid, p.lent)} aria-label="Loan paid" /><p class="hint">{money(p.paid)} paid of {money(p.lent)}</p></>}
-            <ScheduleLine a={a} st={st} />
-            <ul class="lines">{recent.map((e) => <EntryLine key={e.id} e={e} onLoan={a.kind === 'loan'} onOpen={() => open({ form: 'entry', childId: child.id, entry: e })} />)}</ul>
+            <ScheduleLine st={st} />
+            <ul class="lines">{recent.map((e) => <EntryLine key={e.id} e={e} owes={a.kind !== 'savings'} onOpen={() => open({ form: 'entry', childId: child.id, entry: e })} />)}</ul>
             <button class="plain" onClick={() => go({ at: 'account', id: a.id })}>{recent.length ? `See all ${a.name.toLowerCase()} history` : 'Open account'}</button>
           </section>);
       })}
@@ -141,12 +144,12 @@ function ChildScreen({ d, child, go, back, open }: { d: BankData; child: Child; 
   );
 }
 
-function EntryLine({ e, after, onLoan, onOpen }: { e: Entry; after?: number; onLoan: boolean; onOpen: () => void }) {
+function EntryLine({ e, after, owes, onOpen }: { e: Entry; after?: number; owes: boolean; onOpen: () => void }) {
   const v = signed(e);
   return (
     <li><button class="entry" onClick={onOpen}>
-      <span>{TYPE_LABEL[e.type]}<small>{showDate(e.date)}{e.source !== 'unknown' && `, ${sourceLabel(e.source)}`}{e.note && `, ${e.note}`}</small></span>
-      <span class="amt"><b class={e.type === 'payment' || (v > 0 && e.type !== 'lend' && e.type !== 'charge' && !onLoan) ? 'plus' : 'minus'}>{v > 0 ? '+' : ''}{money(v)}</b>{after !== undefined && <small>{money(after)}</small>}</span>
+      <span>{entryTitle(e)}<small>{showDate(e.date)}{e.source !== 'unknown' && `, ${sourceLabel(e.source)}`}{e.note && e.type !== 'bill' && `, ${e.note}`}</small></span>
+      <span class="amt"><b class={e.type === 'payment' || (v > 0 && !owes) ? 'plus' : 'minus'}>{v > 0 ? '+' : ''}{money(v)}</b>{after !== undefined && <small>{money(after)}</small>}</span>
     </button></li>
   );
 }
@@ -168,19 +171,45 @@ function AccountScreen({ d, account: a, back, open }: { d: BankData; account: Ac
         <div class="cover-bar"><button class="plain" onClick={back}>Back</button><button class="plain" onClick={() => open({ form: 'account', childId: child.id, account: a })}>Edit</button></div>
         <h1>{child.name}'s {a.name.toLowerCase()}</h1><p class="cover-figure">{money(balance(d, a.id))}</p></header>
       <div class="row actions"><button class="btn primary" onClick={() => open({ form: 'entry', childId: child.id, accountId: a.id })}>Add entry</button></div>
-      <section class="panel"><h2>Regular {a.kind === 'loan' ? 'payments' : 'deposits'}</h2>
+      {a.kind === 'house' ? <Bills d={d} a={a} open={open} /> : <section class="panel"><h2>Regular {a.kind === 'loan' ? 'payments' : 'deposits'}</h2>
         {a.schedule && st ? <>
           <p>{money(a.schedule.amount)}, {FREQ_LABEL[a.schedule.freq].toLowerCase()}. Late after {a.schedule.graceDays} {a.schedule.graceDays === 1 ? 'day' : 'days'}.</p>
-          <ScheduleLine a={a} st={st} />
+          <ScheduleLine st={standing(a, d.entries, today())} />
           <ul class="lines">{dues.slice(0, all ? undefined : 4).map((x) => (
             <li key={x.date}><span>{showDate(x.date)}<small>{money(x.paid)} of {money(x.amount)}</small></span>
               <span class="amt"><b class={`due ${x.status}`}>{DUE_LABEL[x.status]}</b>
                 {(x.status === 'missed' || x.status === 'partial' || x.status === 'skipped') && <button class="plain small" onClick={() => excuse(x.date)}>{x.status === 'skipped' ? 'Undo excuse' : 'Excuse'}</button>}</span></li>))}</ul>
           {dues.length > 4 && <button class="plain" onClick={() => setAll(!all)}>{all ? 'Show fewer' : `Show all ${dues.length} due dates`}</button>}
         </> : <><p>Set an amount and due date to track when {child.name} is late.</p><button class="btn" onClick={() => open({ form: 'account', childId: child.id, account: a })}>Set a schedule</button></>}
-      </section>
+      </section>}
       <section class="panel"><h2>History</h2>
-        {rows.length ? <ul class="lines">{rows.map(({ entry, after }) => <EntryLine key={entry.id} e={entry} onLoan={a.kind === 'loan'} after={after} onOpen={() => open({ form: 'entry', childId: child.id, entry })} />)}</ul> : <p>No entries yet.</p>}</section></>
+        {rows.length ? <ul class="lines">{rows.map(({ entry, after }) => <EntryLine key={entry.id} e={entry} owes={a.kind !== 'savings'} after={after} onOpen={() => open({ form: 'entry', childId: child.id, entry })} />)}</ul> : <p>No entries yet.</p>}</section></>
+  );
+}
+
+function Bills({ d, a, open }: { d: BankData; a: Account; open: (o: Open) => void }) {
+  const bills = a.bills ?? [], grace = a.graceDays ?? 0;
+  const { items, credit } = owedItems(a, d.entries, today());
+  const unpaid = items.filter((i) => i.left > 0);
+  return (
+    <>
+      <section class="panel"><h2>Still to pay</h2>
+        <ScheduleLine st={standing(a, d.entries, today())} />
+        {unpaid.length ? <ul class="lines">{unpaid.map((i) => (
+          <li key={i.entry.id}><button class="entry" onClick={() => open({ form: 'entry', childId: a.childId, entry: i.entry })}>
+            <span>{entryTitle(i.entry)}<small>Due {showDate(i.entry.date)}{i.paid > 0 && `, ${money(i.paid)} of ${money(i.entry.amount)} paid`}</small></span>
+            <span class="amt"><b>{money(i.left)}</b><small class={i.late ? 'late' : ''}>{i.late ? 'Late' : 'Due now'}</small></span></button></li>))}</ul>
+          : <p>{credit > 0 ? `Paid ahead by ${money(credit)}.` : 'Everything is paid.'}</p>}
+      </section>
+      <section class="panel"><h2>Every month</h2>
+        {bills.length > 0 ? <ul class="lines">{bills.map((b) => (
+          <li key={b.id}><button class="entry" onClick={() => open({ form: 'bill', account: a, bill: b })}>
+            <span>{b.name}<small>Next due {showDate(b.next)}</small></span><span class="amt"><b>{money(b.amount)}</b></span></button></li>))}
+          <li class="total"><span>Total each month</span><strong>{money(bills.reduce((n, b) => n + b.amount, 0))}</strong></li></ul>
+          : <p>Add rent, phones, food or anything else they share. Each one is added to what they owe on its due date.</p>}
+        <p class="hint">Late after {grace} {grace === 1 ? 'day' : 'days'}. Payments cover the oldest bill first.</p>
+        <button class="btn" onClick={() => open({ form: 'bill', account: a })}>Add a monthly expense</button>
+      </section></>
   );
 }
 
@@ -200,7 +229,7 @@ function BankScreen({ d, open }: { d: BankData; open: (o: Open) => void }) {
       <section class="panel"><h2>Transfers</h2>
         {list.length ? <ul class="lines">{list.map((t) => (
           <li key={t.id}><button class="entry" onClick={() => open({ form: 'transfer', transfer: t })}>
-            <span>{t.direction === 'toBank' ? 'Into bank' : 'Out of bank'}<small>{showDate(t.date)}, {sourceLabel(t.source)}, {t.money === 'savings' ? "kids' savings" : 'loan payments'}{t.note && `, ${t.note}`}</small></span>
+            <span>{t.direction === 'toBank' ? 'Into bank' : 'Out of bank'}<small>{showDate(t.date)}, {sourceLabel(t.source)}, {t.money === 'savings' ? "kids' savings" : 'payments to you'}{t.note && `, ${t.note}`}</small></span>
             <span class="amt"><b>{money(t.amount)}</b></span></button></li>))}</ul> : <p>No transfers yet. A transfer never changes a child's balance, only where the money is.</p>}</section></>
   );
 }
